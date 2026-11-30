@@ -78,3 +78,6 @@ desktop.ini
 /.local-backup/
 /config.py.legacy
 /server-before-update.patch
+
+# Chrome 插件独立维护于仓库外 ../chrome_extension/
+/chrome_extension/

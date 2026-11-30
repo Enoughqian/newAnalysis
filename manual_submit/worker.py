@@ -132,7 +132,7 @@ def process_row(row):
         manual_id, platform_id, len(row.get('origin_html') or ''), url[:120],
     )
 
-    logger.info('manual_id=%s 步骤1/4: LLM 抽取 HTML…', manual_id)
+    logger.info('manual_id=%s 步骤1/4: 规则去 HTML 标签后 LLM 抽取…', manual_id)
     t0 = time.monotonic()
     extracted = extract_article_with_llm(row['origin_html'], url, page_title=row.get('page_title'))
     total_cost += extracted.get('cost') or 0.0
@@ -143,8 +143,9 @@ def process_row(row):
     )
     pic_set = extracted.get('pic_set') or ''
     logger.info(
-        'manual_id=%s 步骤1/4完成: 耗时=%.1fs cost=%s title=%s content_len=%s',
-        manual_id, time.monotonic() - t0, extracted.get('cost'), title[:80], len(content),
+        'manual_id=%s 步骤1/4完成: 耗时=%.1fs cost=%s plain_len=%s title=%s content_len=%s',
+        manual_id, time.monotonic() - t0, extracted.get('cost'),
+        extracted.get('plain_len'), title[:80], len(content),
     )
 
     logger.info('manual_id=%s 步骤2/4: 主题分类（政治/军事/社会/经济）…', manual_id)

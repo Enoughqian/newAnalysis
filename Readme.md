@@ -142,8 +142,8 @@ set +a
 业务侧可在详情页用 Chrome 插件把原始 HTML 提交到 **newsSpider** 的 `POST /news_server/api/manual/submit`，写入 `news_manual_origin`（不写 `news_origin`）。本仓库只负责 worker：每 5 秒扫描处理：
 
 1. **大模型**从 HTML 抽取标题/正文纯文本（仅去掉 script/style 降 token，不做站点规则解析）
-2. 写入 `news_detail`，再做标题翻译、摘要、关键词、国家；**不做全文翻译、不写向量**
-3. 用户默认达标，直接写入 `formal_news`，`ingest_source=plugin`（定时流水线为 `scheduler`）
+2. 写入 `news_detail`（`edit_state=0`，`platform_id=plugin`），供新闻列表「插件手动提交」编辑；**不自动写 formal_news**
+3. 运营在列表编辑并推正式库后，`ingest_source=plugin`
 
 ```bash
 # 接收接口在 newsSpider：环境变量 MANUAL_SUBMIT_TOKEN
@@ -151,7 +151,7 @@ set +a
 ./run.sh manual-worker
 ```
 
-插件目录：`chrome_extension/`（加载已解压扩展；API Base 填 newsSpider，如 `http://host:port/news_server/api`）。建表 SQL：`manual_submit/schema.sql`（newsSpider 接收接口与 worker 首次也会自动 `ensure_schema`）。
+Chrome 插件在仓库外目录：与本仓库同级的 `../chrome_extension/`（加载已解压扩展；Token/API 已内置）。建表 SQL：`manual_submit/schema.sql`。
 
 ## 6. 手动触发与错误处理
 

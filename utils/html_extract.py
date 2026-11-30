@@ -1,4 +1,5 @@
 """Prepare raw detail-page HTML and extract article fields via LLM."""
+import html as html_lib
 import re
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
@@ -37,20 +38,110 @@ def match_platform(url, platforms):
     return best
 
 
-def shrink_html(raw_html, max_chars=None):
-    """Strip scripts/styles/comments only to save tokens; content selection is LLM's job."""
+def _meta_content(raw_html, *names):
+    """Extract content/value from <meta> by name or property."""
+    for name in names:
+        patterns = [
+            rf'(?is)<meta[^>]+(?:name|property)=["\']{re.escape(name)}["\'][^>]+content=["\']([^"\']+)["\']',
+            rf'(?is)<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:name|property)=["\']{re.escape(name)}["\']',
+        ]
+        for pat in patterns:
+            m = re.search(pat, raw_html or '')
+            if m and m.group(1).strip():
+                return html_lib.unescape(m.group(1).strip())
+    return ''
+
+
+def _first_img_src(raw_html):
+    for m in re.finditer(r'(?is)<img\b[^>]*\bsrc=["\']([^"\']+)["\']', raw_html or ''):
+        src = html_lib.unescape(m.group(1).strip())
+        if not src or src.startswith('data:'):
+            continue
+        lower = src.lower()
+        if any(x in lower for x in ('logo', 'icon', 'sprite', 'avatar', '1x1', 'pixel')):
+            continue
+        return src
+    return ''
+
+
+def strip_html_to_text(raw_html, max_chars=None):
+    """规则预处理：去掉脚本/样式/布局标签后，再去除全部 HTML 标签，得到纯文本。"""
     max_chars = max_chars or RUNTIME_CONFIG.get('HTML_EXTRACT_MAX_CHARS', 120000)
     text = raw_html or ''
-    text = re.sub(r'(?is)<script\b[^>]*>.*?</script>', ' ', text)
-    text = re.sub(r'(?is)<style\b[^>]*>.*?</style>', ' ', text)
-    text = re.sub(r'(?is)<noscript\b[^>]*>.*?</noscript>', ' ', text)
-    text = re.sub(r'(?is)<svg\b[^>]*>.*?</svg>', ' ', text)
-    text = re.sub(r'(?is)<iframe\b[^>]*>.*?</iframe>', ' ', text)
+
+    # 1) 去掉不可见/噪声块
+    drop_blocks = (
+        'script', 'style', 'noscript', 'svg', 'iframe', 'canvas', 'template',
+        'head', 'nav', 'footer', 'aside', 'form', 'button',
+    )
+    for tag in drop_blocks:
+        text = re.sub(rf'(?is)<{tag}\b[^>]*>.*?</{tag}>', ' ', text)
     text = re.sub(r'(?is)<!--.*?-->', ' ', text)
+
+    # 2) 块级标签换成换行，便于保留段落结构
+    text = re.sub(
+        r'(?is)</?(?:p|div|br|hr|li|tr|h[1-6]|section|article|main|blockquote)[^>]*>',
+        '\n',
+        text,
+    )
+
+    # 3) 去掉剩余全部 HTML 标签
+    text = re.sub(r'(?is)<[^>]+>', ' ', text)
+
+    # 4) 实体解码 + 空白规整
+    text = html_lib.unescape(text)
+    text = text.replace('\xa0', ' ')
+    text = re.sub(r'[ \t\f\v]+', ' ', text)
+    text = re.sub(r' *\n *', '\n', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
+    text = text.strip()
+
     if len(text) > max_chars:
-        text = text[:max_chars] + '\n<!-- truncated for model input -->'
+        text = text[:max_chars] + '\n[truncated]'
     return text
+
+
+def shrink_html(raw_html, max_chars=None):
+    """兼容旧名：现为去标签后的纯文本。"""
+    return strip_html_to_text(raw_html, max_chars=max_chars)
+
+
+def prepare_extract_input(raw_html, page_url, page_title=None, max_chars=None):
+    """抽取前规则处理：收集 meta/图片提示 + 去标签正文。"""
+    og_title = _meta_content(raw_html, 'og:title', 'twitter:title')
+    og_image = _meta_content(raw_html, 'og:image', 'twitter:image', 'twitter:image:src')
+    publish = _meta_content(
+        raw_html,
+        'article:published_time',
+        'og:published_time',
+        'publish_date',
+        'pubdate',
+        'date',
+    )
+    img = og_image or _first_img_src(raw_html)
+    if img:
+        img = urljoin(page_url or '', img)
+
+    plain = strip_html_to_text(raw_html, max_chars=max_chars)
+    hint = page_title.strip() if isinstance(page_title, str) and page_title.strip() else ''
+    meta_lines = [
+        f'页面 URL: {page_url}',
+        f'浏览器标题提示: {hint or "(无)"}',
+        f'og:title: {og_title or "(无)"}',
+        f'疑似发布日期: {publish or "(无)"}',
+        f'疑似主图 URL: {img or "(无)"}',
+        '',
+        '页面纯文本（已去除 HTML 标签）:',
+        plain,
+    ]
+    return {
+        'user_payload': '\n'.join(meta_lines),
+        'plain_len': len(plain),
+        'og_title': og_title,
+        'og_image': img,
+        'meta_publish': publish,
+        'page_title_hint': hint,
+    }
 
 
 def _parse_date(value):
@@ -99,23 +190,29 @@ def validate_html_extract(text):
 
 
 def extract_article_with_llm(raw_html, page_url, page_title=None, settings=None):
-    """Use the summary model to turn raw H5 into plain-text article fields."""
+    """先规则去 HTML 标签，再让模型从纯文本中抽取字段。"""
     settings = settings or DOUBAO_CONFIG
-    cleaned = shrink_html(raw_html)
-    hint = page_title.strip() if isinstance(page_title, str) and page_title.strip() else ''
-    user = (
-        f'页面 URL: {page_url}\n'
-        f'浏览器标题提示: {hint or "(无)"}\n\n'
-        f'原始 HTML（已去除 script/style）:\n{cleaned}'
+    prepared = prepare_extract_input(raw_html, page_url, page_title=page_title)
+    text, usage = chat(
+        html_extract_prompt + prepared['user_payload'],
+        '你是新闻网页结构化抽取专家',
+        settings,
     )
-    text, usage = chat(html_extract_prompt + user, '你是新闻网页结构化抽取专家', settings)
     cost = estimate_cost(settings['MODEL_NAME'], usage)
     parsed = validate_html_extract(text)
+    if not parsed['pic_set'] and prepared.get('og_image'):
+        parsed['pic_set'] = prepared['og_image']
     if parsed['pic_set']:
         parsed['pic_set'] = urljoin(page_url, parsed['pic_set'])
+    if not parsed['publish_date'] and prepared.get('meta_publish'):
+        parsed['publish_date'] = _parse_date(prepared['meta_publish'])
+    hint = prepared.get('page_title_hint') or ''
     if hint and (not parsed['title'] or len(parsed['title']) < 4):
         parsed['title'] = hint[:255]
+    elif prepared.get('og_title') and (not parsed['title'] or len(parsed['title']) < 4):
+        parsed['title'] = prepared['og_title'][:255]
     parsed['method'] = 'llm'
     parsed['cost'] = round(cost, 8)
     parsed['usage'] = usage
+    parsed['plain_len'] = prepared['plain_len']
     return parsed

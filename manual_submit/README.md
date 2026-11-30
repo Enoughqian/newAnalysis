@@ -4,10 +4,10 @@
 
 1. LLM 抽取 HTML → 纯文本标题/正文
 2. 分类主题 + 摘要/标题翻译/关键词/国家
-3. 写入 `list_task` / `news_detail` / `formal_news`（`ingest_source=plugin`）
-4. 跳过全文翻译与向量
+3. 写入 `list_task` / `news_detail`（`edit_state=0`，待运营在列表编辑后再推正式库）
+4. 跳过全文翻译与向量；不自动写 `formal_news`
 
-插件提交接口已迁到 **newsSpider**：`POST /news_server/api/manual/submit`（鉴权 `MANUAL_SUBMIT_TOKEN` 配在 newsSpider）。
+插件提交接口在 **newsSpider**：`POST /news_server/api/manual/submit`。Chrome 插件目录在仓库外：`../chrome_extension/`。
 
 ```bash
 ./run.sh manual-worker
