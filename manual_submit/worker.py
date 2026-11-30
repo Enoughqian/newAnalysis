@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Poll news_manual_origin every few seconds and promote plugin submissions to formal_news."""
+"""Poll news_manual_origin every few seconds; write news_detail for ops edit (not auto formal)."""
 import logging
 import os
 import sys
@@ -13,7 +13,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import DOUBAO_CONFIG, LLM_CONFIG
 from utils.html_extract import extract_article_with_llm
 from utils.manual_db import (
-    INGEST_PLUGIN,
     STATUS_DONE,
     STATUS_FAILED,
     allocate_news_id,
@@ -22,7 +21,6 @@ from utils.manual_db import (
     find_list_task_by_link,
     mark_manual,
     update_list_task_meta,
-    upsert_formal_news,
     upsert_news_detail,
 )
 from utils.model_api import chat, estimate_cost, validate_model_config
@@ -167,7 +165,7 @@ def process_row(row):
         manual_id, time.monotonic() - t0, summary['cost'], summary['title_translate'][:80],
     )
 
-    logger.info('manual_id=%s 步骤4/4: 写入 list_task/news_detail/formal_news…', manual_id)
+    logger.info('manual_id=%s 步骤4/4: 写入 list_task/news_detail（待运营编辑，不自动进正式库）…', manual_id)
     news_id, created = allocate_news_id(platform_id, url, title, main_classify=theme or '')
     if not created:
         # 提交后、处理前被定时流水线抢先写入时，仍提示已在平台中
@@ -194,7 +192,7 @@ def process_row(row):
         'keyword': keyword,
         'country_state': 1,
         'extract_country': extract_country,
-        'edit_state': 2,  # 用户默认达标，直接进入 formal
+        'edit_state': 0,  # 进入列表「插件手动提交」，由运营编辑后再推正式库
         'feature_state': 0,  # 不写向量
         'cost': round(total_cost, 8),
     }
@@ -205,28 +203,10 @@ def process_row(row):
         main_classify=theme or '',
         cost=round(total_cost, 8),
     )
-    upsert_formal_news(
-        news_id,
-        {
-            'platform_id': platform_id,
-            'web_name': (web_name or '')[:50],
-            'domain': (domain or '')[:255],
-            'title': title[:255],
-            'title_translate': summary['title_translate'],
-            'publish_date': publish_date,
-            'link': url,
-            'content': content,
-            'pic_set': pic_set,
-            'abstract': summary['abstract'],
-            'translate': None,
-            'classify': theme or '',
-            'main_classify': theme or '',
-            'keyword': keyword,
-            'extract_country': extract_country,
-        },
-        ingest_source=INGEST_PLUGIN,
+    logger.info(
+        'manual_id=%s 步骤4/4完成: news_id=%s created=%s platform=%s/%s domain=%s（待列表编辑）',
+        manual_id, news_id, created, platform_id, web_name, domain,
     )
-    logger.info('manual_id=%s 步骤4/4完成: news_id=%s created=%s', manual_id, news_id, created)
     return {'news_id': news_id, 'cost': round(total_cost, 8), 'title': title, 'theme': theme}
 
 
