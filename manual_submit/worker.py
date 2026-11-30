@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import DOUBAO_CONFIG, LLM_CONFIG
-from utils.html_extract import extract_article_with_llm, match_platform
+from utils.html_extract import extract_article_with_llm
 from utils.manual_db import (
     INGEST_PLUGIN,
     STATUS_DONE,
@@ -19,7 +19,7 @@ from utils.manual_db import (
     allocate_news_id,
     claim_next_pending,
     ensure_schema,
-    list_platforms,
+    find_list_task_by_link,
     mark_manual,
     update_list_task_meta,
     upsert_formal_news,
@@ -29,12 +29,18 @@ from utils.model_api import chat, estimate_cost, validate_model_config
 from utils.parse import count_words, calculate_abstract_length, validate_classification, validate_summary
 from utils.prompt_templates import (
     base_content_prompt,
-    classify_prompt,
     country_normalization_map,
+    plugin_classify_prompt,
     short_content_prompt,
 )
 
 logger = logging.getLogger('manual_submit')
+
+PLUGIN_THEMES = ('政治', '军事', '社会', '经济')
+# 插件入库统一标识，不再按 platform_info 匹配
+PLUGIN_PLATFORM_ID = 'plugin'
+PLUGIN_WEB_NAME = 'plugin'
+EXISTING_LINK_MSG = '已经在平台中'
 
 
 def _join_list(values, sep=';'):
@@ -59,16 +65,32 @@ def _domain_from_url(url):
     return host or (url[:255] if url else '')
 
 
-def classify_title(title):
+def classify_title(title, content=''):
+    """插件入库分类：结合标题+正文，尽量落到政治/军事/社会/经济。"""
     import json
+    excerpt = (content or '').strip()
+    if len(excerpt) > 1200:
+        excerpt = excerpt[:1200] + '…'
+    payload = [{
+        'title': title or '',
+        'content_excerpt': excerpt,
+    }]
     text, usage = chat(
-        classify_prompt + json.dumps([title], ensure_ascii=False),
-        '你是新闻分类与判断专家',
+        plugin_classify_prompt + json.dumps(payload, ensure_ascii=False),
+        '你是新闻主题分类专家，必须把新闻归入政治/军事/社会/经济之一',
         LLM_CONFIG,
     )
     cost = estimate_cost(LLM_CONFIG['MODEL_NAME'], usage)
-    result = validate_classification(text, 1)['1']
-    theme = result['theme'] if result.get('flag') else ''
+    try:
+        result = validate_classification(text, 1)['1']
+        theme = (result.get('theme') or '').strip() if result.get('flag') else ''
+    except Exception as exc:
+        logger.warning('分类结果解析失败，兜底为「社会」: %s; raw=%s', exc, (text or '')[:300])
+        theme = ''
+    if theme not in PLUGIN_THEMES:
+        # 模型偶发空类或越界时，兜底到社会，保证插件入库可进上传页四类筛选
+        logger.warning('分类结果不在四大类内 theme=%r，兜底为「社会」', theme)
+        theme = '社会'
     return theme, cost
 
 
@@ -94,14 +116,19 @@ def summarize_content(content):
     }
 
 
-def process_row(row, platforms):
+def process_row(row):
     manual_id = row['id']
     url = row['url']
     total_cost = 0.0
-    platform = match_platform(url, platforms) or {}
-    platform_id = row.get('platform_id') or platform.get('platform_id') or 'manual'
-    web_name = row.get('web_name') or platform.get('web_name') or 'plugin'
-    domain = row.get('domain') or platform.get('domain') or _domain_from_url(url)
+    # 插件路径不区分站点平台，统一记为 plugin
+    platform_id = PLUGIN_PLATFORM_ID
+    web_name = PLUGIN_WEB_NAME
+    domain = _domain_from_url(url)
+
+    existing = find_list_task_by_link(url)
+    if existing:
+        raise ValueError(EXISTING_LINK_MSG)
+
     logger.info(
         '开始处理 manual_id=%s platform_id=%s html_len=%s url=%s',
         manual_id, platform_id, len(row.get('origin_html') or ''), url[:120],
@@ -122,13 +149,13 @@ def process_row(row, platforms):
         manual_id, time.monotonic() - t0, extracted.get('cost'), title[:80], len(content),
     )
 
-    logger.info('manual_id=%s 步骤2/4: 标题分类…', manual_id)
+    logger.info('manual_id=%s 步骤2/4: 主题分类（政治/军事/社会/经济）…', manual_id)
     t0 = time.monotonic()
-    theme, classify_cost = classify_title(title)
+    theme, classify_cost = classify_title(title, content)
     total_cost += classify_cost
     logger.info(
         'manual_id=%s 步骤2/4完成: 耗时=%.1fs theme=%s cost=%s',
-        manual_id, time.monotonic() - t0, theme or '(空)', classify_cost,
+        manual_id, time.monotonic() - t0, theme, classify_cost,
     )
 
     logger.info('manual_id=%s 步骤3/4: 摘要/关键词/国家…', manual_id)
@@ -143,7 +170,8 @@ def process_row(row, platforms):
     logger.info('manual_id=%s 步骤4/4: 写入 list_task/news_detail/formal_news…', manual_id)
     news_id, created = allocate_news_id(platform_id, url, title, main_classify=theme or '')
     if not created:
-        logger.warning('链接已存在 list_task id=%s，将覆盖后续加工结果 url=%s', news_id, url)
+        # 提交后、处理前被定时流水线抢先写入时，仍提示已在平台中
+        raise ValueError(EXISTING_LINK_MSG)
 
     keyword = _join_list(summary['keywords'])
     extract_country = _join_list(summary['countries'])
@@ -202,14 +230,13 @@ def process_row(row, platforms):
     return {'news_id': news_id, 'cost': round(total_cost, 8), 'title': title, 'theme': theme}
 
 
-def run_once(platforms=None):
-    platforms = platforms if platforms is not None else list_platforms()
+def run_once():
     row = claim_next_pending()
     if not row:
         return None
     logger.info('抢到 pending 任务 manual_id=%s url=%s', row['id'], (row.get('url') or '')[:120])
     try:
-        result = process_row(row, platforms)
+        result = process_row(row)
         mark_manual(row['id'], STATUS_DONE, news_id=result['news_id'])
         logger.info(
             '手动任务完成 manual_id=%s news_id=%s cost=%s theme=%s title=%s',
@@ -218,9 +245,13 @@ def run_once(platforms=None):
         )
         return result
     except Exception as exc:
-        logger.exception('手动任务失败 manual_id=%s', row['id'])
-        mark_manual(row['id'], STATUS_FAILED, error_message=str(exc))
-        return {'status': 'error', 'manual_id': row['id'], 'message': str(exc)}
+        msg = str(exc)
+        if msg == EXISTING_LINK_MSG:
+            logger.warning('手动任务跳过 manual_id=%s: %s', row['id'], msg)
+        else:
+            logger.exception('手动任务失败 manual_id=%s', row['id'])
+        mark_manual(row['id'], STATUS_FAILED, error_message=msg)
+        return {'status': 'error', 'manual_id': row['id'], 'message': msg}
 
 
 def main():
@@ -236,18 +267,11 @@ def main():
     idle_log_seconds = float(os.getenv('MANUAL_IDLE_LOG_SECONDS', '60'))
     validate_model_config()
     ensure_schema()
-    logger.info('手动提交 worker 启动，每 %s 秒扫描 pending 任务', interval)
-    platforms = list_platforms()
-    logger.info('已加载平台数=%s', len(platforms))
-    last_platform_refresh = time.monotonic()
+    logger.info('手动提交 worker 启动，每 %s 秒扫描 pending 任务（不区分平台）', interval)
     last_idle_log = time.monotonic()
     while True:
         started = time.monotonic()
-        if time.monotonic() - last_platform_refresh > 300:
-            platforms = list_platforms()
-            last_platform_refresh = time.monotonic()
-            logger.info('已刷新平台列表，平台数=%s', len(platforms))
-        result = run_once(platforms)
+        result = run_once()
         # 有任务则立刻继续抢下一条；无任务再按间隔休眠。
         if result is None:
             if time.monotonic() - last_idle_log >= idle_log_seconds:
