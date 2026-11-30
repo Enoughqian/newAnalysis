@@ -190,7 +190,7 @@ def process_row(row):
         'abstract_state': 1,
         'abstract': summary['abstract'],
         'translate_state': 1,  # 全文翻译已废弃，直接标记完成
-        'translate': None,
+        'translate': '',  # 避免前端 cleanObject 丢掉字段后 setSingleInfo KeyError
         'classify_state': 0,
         'main_classify': theme or '',
         'classify': theme or '',
