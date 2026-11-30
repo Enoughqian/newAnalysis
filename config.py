@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-# 与 run.sh 一致：直接 python 启动时也自动加载项目根目录 .env
+# 与 run.sh source .env 一致：项目根目录 .env 作为本地凭据来源（覆盖同名环境变量）
 _ENV_PATH = Path(__file__).resolve().parent / '.env'
 if _ENV_PATH.is_file():
     for _line in _ENV_PATH.read_text(encoding='utf-8').splitlines():
@@ -11,8 +11,7 @@ if _ENV_PATH.is_file():
         _key, _val = _line.split('=', 1)
         _key = _key.strip()
         _val = _val.strip().strip("'").strip('"')
-        # 不覆盖已在 shell 里显式 export 的变量
-        os.environ.setdefault(_key, _val)
+        os.environ[_key] = _val
 
 # LLM配置
 LLM_CONFIG = {
