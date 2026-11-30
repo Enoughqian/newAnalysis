@@ -1,4 +1,18 @@
 import os
+from pathlib import Path
+
+# 与 run.sh 一致：直接 python 启动时也自动加载项目根目录 .env
+_ENV_PATH = Path(__file__).resolve().parent / '.env'
+if _ENV_PATH.is_file():
+    for _line in _ENV_PATH.read_text(encoding='utf-8').splitlines():
+        _line = _line.strip()
+        if not _line or _line.startswith('#') or '=' not in _line:
+            continue
+        _key, _val = _line.split('=', 1)
+        _key = _key.strip()
+        _val = _val.strip().strip("'").strip('"')
+        # 不覆盖已在 shell 里显式 export 的变量
+        os.environ.setdefault(_key, _val)
 
 # LLM配置
 LLM_CONFIG = {
@@ -77,6 +91,9 @@ NEWS_API_CONFIG["BASE_URL"] = os.getenv("NEWS_API_BASE_URL", NEWS_API_CONFIG["BA
 NEWS_API_CONFIG["RECALL_URL"] = NEWS_API_CONFIG["BASE_URL"] + "/recallTask"
 for field in ("host", "user", "password", "database"):
     DB_CONFIG[field] = os.getenv("DB_" + field.upper(), DB_CONFIG[field])
+# 兼容 .env 里写成 DB_NAME=...
+if os.getenv("DB_NAME"):
+    DB_CONFIG["database"] = os.getenv("DB_NAME")
 DB_CONFIG["port"] = int(os.getenv("DB_PORT", "3306"))
 DB_CONFIG["connection_timeout"] = 10
 DB_CONFIG["read_timeout"] = 30
