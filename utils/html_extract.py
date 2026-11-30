@@ -4,10 +4,14 @@ import re
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
 
+import logging
+
 from config import DOUBAO_CONFIG, RUNTIME_CONFIG
 from utils.model_api import chat, estimate_cost
 from utils.parse import parse_json
 from utils.prompt_templates import html_extract_prompt
+
+logger = logging.getLogger('manual_submit')
 
 
 def _host(url_or_domain):
@@ -192,13 +196,28 @@ def validate_html_extract(text):
 def extract_article_with_llm(raw_html, page_url, page_title=None, settings=None):
     """先规则去 HTML 标签，再让模型从纯文本中抽取字段。"""
     settings = settings or DOUBAO_CONFIG
+    raw_len = len(raw_html or '')
+    logger.info('HTML 预处理开始: raw_html_len=%s url=%s', raw_len, (page_url or '')[:120])
     prepared = prepare_extract_input(raw_html, page_url, page_title=page_title)
+    logger.info(
+        'HTML 预处理完成: plain_len=%s og_title=%s meta_publish=%s og_image=%s',
+        prepared['plain_len'],
+        (prepared.get('og_title') or '')[:80] or '(无)',
+        prepared.get('meta_publish') or '(无)',
+        (prepared.get('og_image') or '')[:120] or '(无)',
+    )
+    model_name = settings.get('MODEL_NAME') or ''
+    logger.info('开始调用大模型抽取正文: model=%s payload_len=%s', model_name, len(prepared['user_payload']))
     text, usage = chat(
         html_extract_prompt + prepared['user_payload'],
         '你是新闻网页结构化抽取专家',
         settings,
     )
     cost = estimate_cost(settings['MODEL_NAME'], usage)
+    logger.info(
+        '大模型抽取返回: raw_reply_len=%s usage=%s cost=%s',
+        len(text or ''), usage, round(cost, 8),
+    )
     parsed = validate_html_extract(text)
     if not parsed['pic_set'] and prepared.get('og_image'):
         parsed['pic_set'] = prepared['og_image']
@@ -215,4 +234,11 @@ def extract_article_with_llm(raw_html, page_url, page_title=None, settings=None)
     parsed['cost'] = round(cost, 8)
     parsed['usage'] = usage
     parsed['plain_len'] = prepared['plain_len']
+    logger.info(
+        '字段校验完成: title=%s content_len=%s pic_set=%s publish_date=%s',
+        (parsed.get('title') or '')[:80],
+        len(parsed.get('content') or ''),
+        (parsed.get('pic_set') or '')[:120] or '(空)',
+        parsed.get('publish_date') or '(空)',
+    )
     return parsed

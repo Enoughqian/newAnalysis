@@ -123,16 +123,20 @@ def process_row(row):
     web_name = PLUGIN_WEB_NAME
     domain = _domain_from_url(url)
 
+    logger.info('manual_id=%s 检查链接是否已在 list_task…', manual_id)
     existing = find_list_task_by_link(url)
     if existing:
+        logger.warning('manual_id=%s 链接已存在 list_task id=%s', manual_id, existing.get('id'))
         raise ValueError(EXISTING_LINK_MSG)
+    logger.info('manual_id=%s 链接检查通过，可继续处理', manual_id)
 
     logger.info(
-        '开始处理 manual_id=%s platform_id=%s html_len=%s url=%s',
-        manual_id, platform_id, len(row.get('origin_html') or ''), url[:120],
+        '开始处理 manual_id=%s platform_id=%s html_len=%s page_title=%s url=%s',
+        manual_id, platform_id, len(row.get('origin_html') or ''),
+        (row.get('page_title') or '')[:80] or '(无)', url[:120],
     )
 
-    logger.info('manual_id=%s 步骤1/4: 规则去 HTML 标签后 LLM 抽取…', manual_id)
+    logger.info('manual_id=%s 步骤1/4: 规则去 HTML 标签 + LLM 抽取…', manual_id)
     t0 = time.monotonic()
     extracted = extract_article_with_llm(row['origin_html'], url, page_title=row.get('page_title'))
     total_cost += extracted.get('cost') or 0.0
@@ -143,9 +147,10 @@ def process_row(row):
     )
     pic_set = extracted.get('pic_set') or ''
     logger.info(
-        'manual_id=%s 步骤1/4完成: 耗时=%.1fs cost=%s plain_len=%s title=%s content_len=%s',
+        'manual_id=%s 步骤1/4完成: 耗时=%.1fs cost=%s plain_len=%s title=%s content_len=%s pic=%s',
         manual_id, time.monotonic() - t0, extracted.get('cost'),
         extracted.get('plain_len'), title[:80], len(content),
+        (pic_set or '')[:80] or '(空)',
     )
 
     logger.info('manual_id=%s 步骤2/4: 主题分类（政治/军事/社会/经济）…', manual_id)
@@ -212,12 +217,18 @@ def process_row(row):
 
 
 def run_once():
+    logger.debug('开始扫描 pending…')
     row = claim_next_pending()
     if not row:
         return None
-    logger.info('抢到 pending 任务 manual_id=%s url=%s', row['id'], (row.get('url') or '')[:120])
+    logger.info(
+        '抢到 pending 任务 manual_id=%s status=%s html_len=%s url=%s',
+        row['id'], row.get('status'), len(row.get('origin_html') or ''),
+        (row.get('url') or '')[:120],
+    )
     try:
         result = process_row(row)
+        logger.info('manual_id=%s 写回队列状态为 done, news_id=%s', row['id'], result['news_id'])
         mark_manual(row['id'], STATUS_DONE, news_id=result['news_id'])
         logger.info(
             '手动任务完成 manual_id=%s news_id=%s cost=%s theme=%s title=%s',
@@ -232,6 +243,7 @@ def run_once():
         else:
             logger.exception('手动任务失败 manual_id=%s', row['id'])
         mark_manual(row['id'], STATUS_FAILED, error_message=msg)
+        logger.info('manual_id=%s 已标记为 failed', row['id'])
         return {'status': 'error', 'manual_id': row['id'], 'message': msg}
 
 
@@ -245,23 +257,35 @@ def main():
         ],
     )
     interval = float(os.getenv('MANUAL_POLL_SECONDS', '5'))
-    idle_log_seconds = float(os.getenv('MANUAL_IDLE_LOG_SECONDS', '60'))
+    idle_log_seconds = float(os.getenv('MANUAL_IDLE_LOG_SECONDS', '30'))
     validate_model_config()
+    logger.info('模型配置校验通过')
     ensure_schema()
-    logger.info('手动提交 worker 启动，每 %s 秒扫描 pending 任务（不区分平台）', interval)
-    last_idle_log = time.monotonic()
+    logger.info('schema 检查完成')
+    logger.info(
+        '手动提交 worker 启动，每 %s 秒扫描 pending；空闲日志间隔 %s 秒（不区分平台）',
+        interval, idle_log_seconds,
+    )
+    last_idle_log = 0.0
+    scan_count = 0
     while True:
         started = time.monotonic()
+        scan_count += 1
         result = run_once()
         # 有任务则立刻继续抢下一条；无任务再按间隔休眠。
         if result is None:
-            if time.monotonic() - last_idle_log >= idle_log_seconds:
-                logger.info('暂无 pending 任务，继续每 %s 秒扫描…', interval)
-                last_idle_log = time.monotonic()
+            now = time.monotonic()
+            if now - last_idle_log >= idle_log_seconds:
+                logger.info(
+                    '暂无 pending 任务，已扫描 %s 次，继续每 %s 秒扫描…',
+                    scan_count, interval,
+                )
+                last_idle_log = now
             elapsed = time.monotonic() - started
             time.sleep(max(0.0, interval - elapsed))
         else:
             last_idle_log = time.monotonic()
+            logger.info('本轮处理结束，立即扫描下一条 pending…')
 
 
 if __name__ == '__main__':
