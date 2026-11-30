@@ -95,4 +95,7 @@ RUNTIME_CONFIG = {
     "CONTENT_WORKERS": int(os.getenv("CONTENT_WORKERS", "5")),
     "TITLE_ROUNDS": int(os.getenv("TITLE_ROUNDS", "3")),
     "CONTENT_ROUNDS": int(os.getenv("CONTENT_ROUNDS", "2")),
+    # 接收接口已迁到 newsSpider；此处仅保留 worker 相关配置
+    "MANUAL_POLL_SECONDS": float(os.getenv("MANUAL_POLL_SECONDS", "5")),
+    "HTML_EXTRACT_MAX_CHARS": int(os.getenv("HTML_EXTRACT_MAX_CHARS", "120000")),
 }

@@ -29,5 +29,6 @@ case "$mode" in
   samples) exec .venv/bin/python scripts/audit_samples.py "$@" ;;
   e2e) exec .venv/bin/python scripts/e2e.py "$@" ;;
   doctor) exec .venv/bin/python scripts/check_environment.py "$@" ;;
-  *) echo '用法: ./run.sh {setup|serve|dev|test|models|samples|e2e|doctor}' >&2; exit 2 ;;
+  manual-worker) exec .venv/bin/python manual_submit/worker.py "$@" ;;
+  *) echo '用法: ./run.sh {setup|serve|dev|test|models|samples|e2e|doctor|manual-worker}' >&2; exit 2 ;;
 esac

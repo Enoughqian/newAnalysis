@@ -261,3 +261,23 @@ country_normalization_map = {
     "萨摩亚独立国": "萨摩亚",
     "汤加王国": "汤加"
 }
+
+html_extract_prompt = """你是新闻网页抽取专家。给定一篇新闻详情页的原始 HTML，请抽取正文相关字段，输出合法 JSON。
+
+## 要求
+1. title：新闻原标题（保留原文语言，不要翻译）；优先正文标题，其次 og:title / 页面标题。
+2. content：新闻正文纯文本。去掉导航、页脚、广告、推荐阅读、分享按钮、评论区、脚本等无关内容；保留段落，用换行分段；不要编造原文没有的句子。
+3. publish_date：发布日期，优先 ISO 或 YYYY-MM-DD；找不到则返回 null。
+4. pic_set：正文主图或 og:image 的绝对/相对 URL；没有则返回空字符串。
+5. 只输出 JSON，不要 Markdown 代码围栏以外的说明文字。
+
+## 输出样例
+{
+  "title": "Original headline",
+  "content": "First paragraph.\\nSecond paragraph.",
+  "publish_date": "2026-11-27",
+  "pic_set": "https://example.com/image.jpg"
+}
+
+## 待抽取页面
+"""

@@ -8,14 +8,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.background import BackgroundScheduler
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 
 from config import LLM_CONFIG, DOUBAO_CONFIG, EMBEDDING_CONFIG, VECTOR_SEARCH_CONFIG, RUNTIME_CONFIG
 from utils.pending_vectors import PendingVectors
 from utils.database import VectorSearch
 from utils.model_api import chat, embedding, estimate_cost, validate_model_config
 from utils.news_api import fetch_tasks, callback
-from utils.parse import parse_json, count_words, calculate_abstract_length
+from utils.parse import count_words, calculate_abstract_length, validate_classification, validate_summary
 from utils.prompt_templates import classify_prompt, base_content_prompt, short_content_prompt, country_normalization_map
 
 logger = logging.getLogger(__name__)
@@ -27,34 +27,6 @@ ready = False
 last_pipeline = None
 faiss_matrix = VectorSearch(VECTOR_SEARCH_CONFIG['DIMENSION'], logger)
 pending_vectors = PendingVectors()
-
-
-def validate_classification(text, count):
-    ok, result = parse_json(text)
-    if not ok or not isinstance(result, dict):
-        raise ValueError('分类结果不是合法 JSON 对象')
-    result = {str(k): v for k, v in result.items()}
-    if set(result) != {str(i) for i in range(1, count + 1)}:
-        raise ValueError('分类结果序号缺失或越界')
-    for item in result.values():
-        if not isinstance(item, dict) or type(item.get('flag')) is not bool:
-            raise ValueError('分类 flag 必须是 JSON 布尔值')
-        if item['flag'] and item.get('theme') not in {'政治', '军事', '社会', '经济'}:
-            raise ValueError('分类 theme 必须是四种主题之一')
-    return result
-
-
-def validate_summary(text, max_abstract_len=300):
-    ok, result = parse_json(text)
-    if not ok or not isinstance(result, dict):
-        raise ValueError('摘要结果不是合法 JSON 对象')
-    for field in ('title', 'abstract'):
-        if not isinstance(result.get(field), str) or not result[field].strip():
-            raise ValueError('摘要缺少 ' + field)
-    for field in ('keywords', 'country'):
-        if not isinstance(result.get(field), list) or any(not isinstance(x, str) for x in result[field]):
-            raise ValueError(field + ' 必须是字符串数组')
-    return result
 
 
 class NewsAnalyzer:

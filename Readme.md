@@ -137,7 +137,23 @@ set +a
 
 标题确认后线上爬虫才创建正文。因此分类向量先保存到 `.cache/pending-vectors.sqlite3`，正文阶段再回写 `genVec`。该交接表按模型、维度、接口和 instructions 隔离，进程重启可恢复。迁移机器时，保留待交接的 `.cache` 数据，或等正文创建后重新补向量。
 
-## 5. 手动触发与错误处理
+## 5. 插件手动提交（补量分支）
+
+业务侧可在详情页用 Chrome 插件把原始 HTML 提交到 **newsSpider** 的 `POST /news_server/api/manual/submit`，写入 `news_manual_origin`（不写 `news_origin`）。本仓库只负责 worker：每 5 秒扫描处理：
+
+1. **大模型**从 HTML 抽取标题/正文纯文本（仅去掉 script/style 降 token，不做站点规则解析）
+2. 写入 `news_detail`，再做标题翻译、摘要、关键词、国家；**不做全文翻译、不写向量**
+3. 用户默认达标，直接写入 `formal_news`，`ingest_source=plugin`（定时流水线为 `scheduler`）
+
+```bash
+# 接收接口在 newsSpider：环境变量 MANUAL_SUBMIT_TOKEN
+# 本仓库只跑处理 worker
+./run.sh manual-worker
+```
+
+插件目录：`chrome_extension/`（加载已解压扩展；API Base 填 newsSpider，如 `http://host:port/news_server/api`）。建表 SQL：`manual_submit/schema.sql`（newsSpider 接收接口与 worker 首次也会自动 `ensure_schema`）。
+
+## 6. 手动触发与错误处理
 
 ```bash
 curl -X POST http://127.0.0.1:2400/trigger/news
@@ -153,7 +169,7 @@ curl -X POST http://127.0.0.1:2400/trigger/content
 
 模型超时由 `MODEL_TIMEOUT` 控制；新闻接口超时由 `NEWS_HTTP_TIMEOUT` 控制。回调之间不是跨服务事务；重试和任务恢复依赖后端按 ID 幂等回写。费用统计不会重复计算缓存 token。`limit_time=10` 是原有任务锁参数，不是 HTTP 超时。
 
-## 6. 测试
+## 7. 测试
 
 ```bash
 # 无外网模型费用、无业务数据修改：回归 + Python HTTP E2E + Gunicorn 定时 E2E

@@ -9,7 +9,7 @@ from config import LLM_CONFIG, DOUBAO_CONFIG
 from utils.model_api import chat, estimate_cost
 from utils.parse import count_words, calculate_abstract_length
 from utils.prompt_templates import classify_prompt, base_content_prompt, short_content_prompt
-from main_news_api import validate_classification, validate_summary
+from utils.parse import validate_classification, validate_summary
 from e2e import ROWS
 
 
